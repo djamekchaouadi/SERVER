@@ -1,7 +1,7 @@
-/* GAMERDZ1517 ENGINE v13 — INSTANT SCAN · FULL PAGINATION · OTA SELF-UPDATE · ANTI-STUTTER */
+/* GAMERDZ1517 ENGINE v14 — INSTANT SCAN · FULL PAGES · SERIES · OTA */
 process.env.NODE_TLS_REJECT_UNAUTHORIZED='0';
 const express=require('express'),cors=require('cors'),fetch=require('node-fetch'),https=require('https'),fs=require('fs'),fsp=fs.promises,path=require('path'),os=require('os'),crypto=require('crypto'),vm=require('vm');
-const ENGINE_VERSION='13.0.0';
+const ENGINE_VERSION='14.0.0';
 const AGENT=new https.Agent({rejectUnauthorized:false,keepAlive:true,maxSockets:16});
 const DIR=path.join(os.homedir(),'GAMERDZ1517'),ACC_DIR=path.join(DIR,'accounts'),CACHE_DIR=path.join(DIR,'cache');
 fs.mkdirSync(ACC_DIR,{recursive:true});fs.mkdirSync(CACHE_DIR,{recursive:true});
@@ -10,7 +10,6 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms)),now=()=>Date.now();
 const md5=s=>crypto.createHash('md5').update(String(s)).digest('hex');
 const sha256=b=>crypto.createHash('sha256').update(b).digest('hex');
 const TOKEN_TTL=600000,URL_TTL=90000,HARD_CAP=2000;
-
 function start(opts){
 const STORAGE=opts.storage||'firebase',PORT=opts.port||3000;
 const PUBLIC_URL=(opts.publicUrl||'https://xtream.gamerdz1517.com').replace(/\/+$/,'');
@@ -19,7 +18,7 @@ const OTA_MANIFEST=opts.otaManifest||process.env.OTA_MANIFEST||'https://raw.gith
 const OTA_AUTO=(opts.otaAuto!==undefined?opts.otaAuto:(process.env.OTA_AUTO||'1')==='1');
 const OTA_EVERY=parseInt(process.env.OTA_EVERY||'900000',10);
 const app=express();app.use(cors({origin:'*'}));app.use(express.json({limit:'80mb'}));app.use(express.urlencoded({extended:true,limit:'80mb'}));app.disable('x-powered-by');
-const tokenCache=new Map(),urlCache=new Map(),flight=new Map(),memAcc=new Map(),infoCache=new Map(),epCache=new Map(),STATE=new Map(),RESP=new Map(),M3U=new Map();
+const tokenCache=new Map(),urlCache=new Map(),flight=new Map(),memAcc=new Map(),infoCache=new Map(),epCache=new Map(),catCache=new Map(),STATE=new Map(),RESP=new Map(),M3U=new Map();
 let activeStreams=0,buildsRunning=0;
 const single=(k,fn)=>{if(flight.has(k))return flight.get(k);const p=Promise.resolve().then(fn).finally(()=>flight.delete(k));flight.set(k,p);return p;};
 async function jfetch(url,o={}){const ac=new AbortController();const t=setTimeout(()=>ac.abort(),o.timeout||20000);
@@ -46,27 +45,29 @@ if(!r){await sleep(400);continue;}
 const j=await r.json().catch(()=>null);
 if(j&&j.js!==undefined)return j;
 if(j&&j.error){token=await getToken(server,mac,true);if(!token)return null;continue;}
-if(j)return j;
-await sleep(350);}
+if(j)return j;await sleep(350);}
 return null;}
 function rows(j){let d=j&&j.js&&(j.js.data!==undefined?j.js.data:j.js);if(!d)return[];if(!Array.isArray(d))d=typeof d==='object'?Object.values(d):[];return d.filter(x=>x&&typeof x==='object');}
 function normCats(list){const seen={},out=[];list.forEach(c=>{const id=String(c.id!=null?c.id:'').trim();if(!id||id==='undefined'||seen[id])return;seen[id]=1;out.push({id,name:String(c.title||c.name||c.title_orig||c.genre_name||c.category_name||('Group '+id))});});return out;}
-async function catList(server,mac,type){
-for(let a=0;a<3;a++){
+async function catList(server,mac,type,fresh){
+const ck=`${server}|${mac}|${type}`;
+if(!fresh){const c=catCache.get(ck);if(c&&now()-c.ts<600000)return c.v;}
+let out=[];
+for(let a=0;a<3&&!out.length;a++){
 const j=await stalker(server,mac,type,type==='itv'?'get_genres':'get_categories','');
-const l=rows(j);if(l.length)return normCats(l);
-await sleep(400*(a+1));}
-if(type==='series'||type==='vod'){
+out=normCats(rows(j));
+if(!out.length)await sleep(400*(a+1));}
+if(!out.length&&(type==='series'||type==='vod')){
 const alt=type==='series'?'vod':'series';
 const j=await stalker(server,mac,alt,'get_categories','');
-const l=rows(j);if(l.length)return normCats(l);}
-return[];}
-/* ========== FULL PAGINATION — لا يفقد أي عنصر ========== */
+out=normCats(rows(j));}
+if(out.length)catCache.set(ck,{v:out,ts:now()});
+return out;}
 async function fetchCategoryFull(server,mac,type,catId,onProgress){
 const g=type==='itv'?'genre':'category',cq=catId?`&${g}=${encodeURIComponent(catId)}`:'';
 const first=await stalker(server,mac,type,'get_ordered_list',`${cq}&p=1&limit=1000`);
 if(!first)return{items:[],total:0,complete:false};
-const js=first.js||{};const r0=rows(first);
+const js=first.js||{},r0=rows(first);
 const per=parseInt(js.max_page_items,10)||r0.length||14;
 let totalKnown=isFinite(parseInt(js.total_items,10))&&parseInt(js.total_items,10)>0;
 let total=totalKnown?parseInt(js.total_items,10):r0.length;
@@ -89,7 +90,6 @@ if(onProgress)onProgress(map.size,total);
 if(totalKnown&&map.size>=total)break;
 p+=batch.length;}
 return{items:Array.from(map.values()),total,complete:totalKnown?map.size>=total:true};}
-/* ========== LINK RESOLUTION ========== */
 function decodeCmd(c){try{const s=String(c).replace(/^(?:ffrt\d*\s+|ffmpeg\s+|auto\s+|solution\s+)/i,'').trim();const d=Buffer.from(s,'base64').toString('utf8');if(d.startsWith('{'))return JSON.parse(d);}catch(e){}return null;}
 function cleanCmd(c){let l=String(c||'').trim().replace(/^(?:ffrt\d*\s+|ffmpeg\s+|auto\s+|solution\s+)/i,'').trim();if(l.includes(' ')){const p=l.split(/\s+/).find(x=>/^https?:\/\//.test(x)||x.startsWith('/'));if(p)l=p;}return l;}
 function buildPlayUrl(server,mac,ret,fb,type){if(!ret)return null;let l=cleanCmd(ret);if(l.startsWith('/'))l=server+l;
@@ -125,7 +125,6 @@ const tk=await getToken(server,mac,fresh);let u=null;
 if(tk){u=await createLink(server,mac,'itv',`ffmpeg localhost/ch/${id}`,'','live',id).catch(()=>null);if(u&&u.includes('.m3u8'))u=null;}
 if(!u)u=`${server}/play/live.php?mac=${encodeURIComponent(mac)}&stream=${id}&extension=ts`;
 urlCache.set(k,{u,ts:now()});return u;});}
-/* ========== SERIES EPISODES (2-stage, no full scan) ========== */
 async function seriesEpisodesData(server,mac,sid){
 const ck=`${server}|${mac}|${sid}`;
 if(epCache.has(ck)&&now()-epCache.get(ck).ts<21600000)return epCache.get(ck).v;
@@ -144,9 +143,8 @@ if(er.length&&(er[0].cmd||String(er[0].id)!==raw)){
 er.forEach((ep,idx)=>{const n=parseInt(ep.series_number||ep.episode_num,10)||(idx+1);
 const rid=realIdFrom(ep,`${raw.replace(/\D/g,'')}_${n}`);
 if(!/^\d+$/.test(rid))cmds[rid]={cmd:ep.cmd||'',ep:String(n),sid:raw};
-eps.push({id:rid,episode_num:n,title:ep.name||('Episode '+n),cover:s.screenshot_uri||''});});
-}else{
-const nums=Array.isArray(s.series)&&s.series.length?s.series:[1];
+eps.push({id:rid,episode_num:n,title:ep.name||('Episode '+n),cover:s.screenshot_uri||''});});}
+else{const nums=Array.isArray(s.series)&&s.series.length?s.series:[1];
 const cs=raw.replace(/\D/g,'')||String(sid).replace(/\D/g,'');
 nums.forEach((v,idx)=>{const n=parseInt(v,10)||(idx+1);const cid=`${cs}_${n}`;
 cmds[cid]={cmd:s.cmd||'',ep:String(n),sid:raw};
@@ -155,7 +153,6 @@ seasons.push({season_number:sn,name:s.name||('Season '+sn),cover:s.screenshot_ur
 const m=sl[0]||{};
 const out={info:{name:m.o_name||m.name||'Series',cover:m.screenshot_uri||'',plot:m.description||'',genre:m.genres_str||'',rating:String(m.rating_imdb||'5')},seasons,cmds};
 epCache.set(ck,{v:out,ts:now()});return out;});}
-/* ========== ANTI-STUTTER RELAY ========== */
 async function pipeCare(req,res,ctx){
 activeStreams++;
 try{
@@ -200,7 +197,6 @@ const NATIVE_RX=/vlc|exo|exoplayer|iptv|smarters|tivimate|kodi|ott|stb|mag2|mag3
 function isBrowserUA(ua){const s=String(ua||'');if(NATIVE_RX.test(s))return false;return /mozilla|chrome|safari|firefox|edg|opr/i.test(s);}
 function chooseMode(req,url){const q=String(req.query.mode||'').toLowerCase();if(q==='direct'||q==='proxy')return q;const ua=req.headers['user-agent']||'';if(!isBrowserUA(ua))return 'direct';return String(url).startsWith('https')?'direct':'proxy';}
 function sendDirect(req,res,url){res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Cache-Control','no-store');res.setHeader('X-Stream-Path','DIRECT');return res.redirect(302,url);}
-/* ========== STORAGE ========== */
 const accFile=p=>path.join(ACC_DIR,String(p).replace(/[^a-z0-9]/gi,'')+'.json');
 const cacheFile=p=>path.join(CACHE_DIR,String(p).replace(/[^a-z0-9]/gi,'')+'.json');
 const shardDir=p=>path.join(CACHE_DIR,'sh_'+String(p).replace(/[^a-z0-9]/gi,''));
@@ -221,7 +217,6 @@ if(STORAGE==='local')await fsp.writeFile(accFile(p),JSON.stringify(m)).catch(()=
 else await jfetch(`${FIREBASE}/accounts/${p}.json`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(o),timeout:20000}).catch(()=>{});}
 async function readCache(p,fp){try{const j=JSON.parse(await fsp.readFile(cacheFile(p),'utf8'));if(j.fp===fp&&j.complete)return j.data;}catch(e){}return null;}
 function numMapper(d){return r=>{const n=parseInt(r,10);if(Number.isFinite(n)&&n>0&&!d.revmap[n]){d.revmap[n]=String(r);return n;}if(d.idmap[r])return d.idmap[r];const nn=d.nextNum++;d.idmap[r]=nn;d.revmap[nn]=String(r);return nn;};}
-/* ========== FULL BUILD ========== */
 async function buildLists(acc,pass,force){
 const fp=fpOf(acc);
 if(!force){const c=await readCache(pass,fp);if(c)return c;}
@@ -231,7 +226,7 @@ buildsRunning++;
 const S={status:'building',phase:'categories',percent:1,done:0,total:0,counts:{live:0,vod:0,series:0},expected:{live:0,vod:0,series:0},ts:now()};
 STATE.set(pass,S);RESP.clear();M3U.clear();
 try{
-const tk=await getToken(acc.server,acc.mac,true);
+const tk=await getToken(acc.server,acc.mac);
 if(!tk){S.status='error';S.error='MAC blocked / portal offline';throw new Error(S.error);}
 const sel=acc.selections||{l:[],v:[],s:[]};
 const data={cats:{live:[],vod:[],series:[]},live:[],vod:[],series:[],catNames:{},idmap:{},revmap:{},nextNum:900000001};
@@ -253,7 +248,7 @@ const shard=path.join(sd,`${job.key}_${String(job.cid).replace(/[^a-z0-9]/gi,'_'
 let items=null;
 if(!force){try{items=JSON.parse(await fsp.readFile(shard,'utf8'));}catch(e){}}
 if(!items){
-const full=await fetchCategoryFull(acc.server,acc.mac,job.type,job.cid,(got,tot)=>{S.liveHint=got;S.totalHint=tot;S.ts=now();});
+const full=await fetchCategoryFull(acc.server,acc.mac,job.type,job.cid,(g,t)=>{S.liveHint=g;S.totalHint=t;S.ts=now();});
 S.expected[job.key]+=full.total||full.items.length;
 items=[];
 for(const it of full.items){
@@ -312,7 +307,7 @@ const out={info:{movie_image:it?(it.screenshot_uri||it.logo||''):'',backdrop_pat
 infoCache.set(ck,{v:out,ts:now()});return out;}
 function sendCached(req,res,key,mk,age){
 let e=RESP.get(key);
-if(!e||now()-e.ts>age*1000){const body=JSON.stringify(mk());e={body,tag:`W/"v13-${key}-${body.length}"`,ts:now()};if(RESP.size>150)RESP.clear();RESP.set(key,e);}
+if(!e||now()-e.ts>age*1000){const body=JSON.stringify(mk());e={body,tag:`W/"v14-${key}-${body.length}"`,ts:now()};if(RESP.size>150)RESP.clear();RESP.set(key,e);}
 res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Cache-Control',`public, max-age=${age}, stale-while-revalidate=86400`);res.setHeader('ETag',e.tag);
 if(req.headers['if-none-match']===e.tag)return res.status(304).end();
 res.type('application/json').send(e.body);}
@@ -325,7 +320,6 @@ if(type==='series'&&String(real).includes('_')){
 const e=(acc.series_cmds||{})[real];
 return async f=>{if(e&&e.cmd){const u=await createLink(acc.server,acc.mac,'vod',e.cmd,`&series=${encodeURIComponent(e.ep)}`,'series',e.sid).catch(()=>null);if(u)return u;}return resolveVod(acc.server,acc.mac,real,'series',f);};}
 return f=>resolveVod(acc.server,acc.mac,real,type==='series'?'series':'movie',f);}
-/* ================= ROUTES ================= */
 app.post('/create_account',async(req,res)=>{try{
 const{mac,server,selections,password,prebuilt}=req.body||{};
 if(!mac||!server)return res.json({success:false,error:'Missing Data'});
@@ -375,20 +369,17 @@ buildLists(acc,p,true).then(d=>res.json({success:true,live:d.live.length,vod:d.v
 app.get('/api/account_info',async(req,res)=>{
 const acc=await loadAcc(req.query.password);if(!acc)return res.json({success:false});
 const c=await readCache(req.query.password,fpOf(acc));
-res.json({success:true,storage:STORAGE,version:ENGINE_VERSION,complete:!!c,live:c?c.live.length:0,vod:c?c.vod.length:0,series:c?c.series.length:0,groups:c?{live:c.cats.live.length,vod:c.cats.vod.length,series:c.cats.series.length}:null});});
-/* ===== INSTANT SCAN: type-by-type ===== */
+res.json({success:true,version:ENGINE_VERSION,storage:STORAGE,complete:!!c,live:c?c.live.length:0,vod:c?c.vod.length:0,series:c?c.series.length:0,groups:c?{live:c.cats.live.length,vod:c.cats.vod.length,series:c.cats.series.length}:null});});
 app.get('/api/scan_one',async(req,res)=>{
 const server=String(req.query.server||'').replace(/\/c\/?$/i,'').replace(/\/+$/,''),mac=req.query.mac,type=String(req.query.type||'itv');
-try{
-const tk=await getToken(server,mac);
+try{const tk=await getToken(server,mac);
 if(!tk)return res.json({success:false,type,error:'الماك محظور أو السيرفر لا يستجيب'});
 const cats=await catList(server,mac,type);
 res.json({success:true,type,count:cats.length,categories:cats.map(c=>({id:c.id,title:c.name}))});
 }catch(e){res.json({success:false,type,error:e.message});}});
 app.get('/api/scan',async(req,res)=>{
 const server=String(req.query.server||'').replace(/\/c\/?$/i,'').replace(/\/+$/,''),mac=req.query.mac;
-try{
-const tk=await getToken(server,mac);
+try{const tk=await getToken(server,mac);
 if(!tk)return res.json({success:false,error:'الماك محظور أو السيرفر لا يستجيب'});
 const l=await catList(server,mac,'itv');
 const v=await catList(server,mac,'vod');
@@ -396,11 +387,9 @@ const s=await catList(server,mac,'series');
 const f=a=>a.map(c=>({id:c.id,title:c.name}));
 res.json({success:true,partial:!(l.length&&v.length),categories:{live:f(l),vod:f(v),series:f(s)}});
 }catch(e){res.json({success:false,error:e.message});}});
-/* ===== FULL ITEMS PER CATEGORY ===== */
 app.post('/api/get_items',async(req,res)=>{
 const{server,mac,type,selectedCats}=req.body||{};
-try{
-const tk=await getToken(server,mac);if(!tk)return res.json({success:false,error:'MAC Blocked'});
+try{const tk=await getToken(server,mac);if(!tk)return res.json({success:false,error:'MAC Blocked'});
 const cats=await catList(server,mac,type);
 const out=[],seen=new Set(),perCat=[];let expected=0,complete=true;
 for(const cid of (selectedCats||[])){
@@ -482,20 +471,16 @@ app.get(['/live/:user/:pass/:stream','/streaming/live/:user/:pass/:stream'],(q,s
 app.get(['/movie/:user/:pass/:stream','/streaming/movie/:user/:pass/:stream'],(q,s)=>streamRoute(q,s,'movie'));
 app.get(['/series/:user/:pass/:stream','/streaming/series/:user/:pass/:stream'],(q,s)=>streamRoute(q,s,'series'));
 app.get('/:user/:pass/:stream',(q,s,n)=>{const p=q.path.split('/')[1];if(['live','movie','series','streaming'].includes(p))return n();if(!q.params.stream.includes('.'))return n();streamRoute(q,s,'live');});
-/* ================= OTA SELF-UPDATE ================= */
 const OTA={manifest:OTA_MANIFEST,auto:OTA_AUTO,lastCheck:0,available:null,updating:false,lastError:null,applied:null};
 const lockFile=path.join(DIR,'ota.lock'),verFile=path.join(DIR,'engine.version.json');
 function localVersion(){try{return JSON.parse(fs.readFileSync(verFile,'utf8')).version||ENGINE_VERSION;}catch(e){return ENGINE_VERSION;}}
 async function otaCheck(){
 OTA.lastCheck=now();
-try{
-const r=await jfetch(OTA.manifest+'?t='+now(),{timeout:15000,headers:{'Cache-Control':'no-cache'}});
+try{const r=await jfetch(OTA.manifest+'?t='+now(),{timeout:15000,headers:{'Cache-Control':'no-cache'}});
 if(!r.ok)throw new Error('manifest HTTP '+r.status);
 const m=await r.json();
 if(!m||!m.version||!m.files)throw new Error('bad manifest');
-OTA.available=(m.version!==localVersion())?m:null;
-OTA.lastError=null;
-return m;
+OTA.available=(m.version!==localVersion())?m:null;OTA.lastError=null;return m;
 }catch(e){OTA.lastError=e.message;return null;}}
 async function otaApply(force){
 if(OTA.updating)return{success:false,error:'already updating'};
@@ -506,40 +491,32 @@ OTA.updating=true;
 try{
 try{const st=fs.statSync(lockFile);if(now()-st.mtimeMs<300000)return{success:false,error:'locked by another update'};}catch(e){}
 fs.writeFileSync(lockFile,String(process.pid));
-const targets=['index.js','index1.js'];
 const staged=[];
-for(const name of targets){
+for(const name of ['index.js','index1.js']){
 const spec=m.files[name];if(!spec||!spec.url)continue;
 const r=await jfetch(spec.url+'?t='+now(),{timeout:30000,headers:{'Cache-Control':'no-cache'}});
 if(!r.ok)throw new Error(name+' HTTP '+r.status);
 const buf=await r.buffer();
 if(spec.sha256&&sha256(buf)!==String(spec.sha256).toLowerCase())throw new Error(name+' checksum mismatch');
-if(name.endsWith('.js')){try{new vm.Script(buf.toString('utf8'),{filename:name});}catch(e){throw new Error(name+' syntax: '+e.message);}}
-const dest=path.join(__dirname,name);
-const tmp=dest+'.new';
-await fsp.writeFile(tmp,buf);
-staged.push({tmp,dest,name});}
+try{new vm.Script(buf.toString('utf8'),{filename:name});}catch(e){throw new Error(name+' syntax: '+e.message);}
+const dest=path.join(__dirname,name),tmp=dest+'.new';
+await fsp.writeFile(tmp,buf);staged.push({tmp,dest});}
 if(!staged.length)throw new Error('no files in manifest');
-for(const s of staged){
-try{await fsp.copyFile(s.dest,s.dest+'.bak');}catch(e){}
-await fsp.rename(s.tmp,s.dest);}
+for(const s of staged){try{await fsp.copyFile(s.dest,s.dest+'.bak');}catch(e){}await fsp.rename(s.tmp,s.dest);}
 await fsp.writeFile(verFile,JSON.stringify({version:m.version,ts:now(),notes:m.notes||''}));
 OTA.applied=m.version;OTA.available=null;
 try{fs.unlinkSync(lockFile);}catch(e){}
 let waited=0;
 while((activeStreams>0||buildsRunning>0)&&waited<60000){await sleep(1000);waited+=1000;}
-console.log('[OTA] applied '+m.version+' → restarting');
+console.log('[OTA] applied '+m.version+' → restart');
 setTimeout(()=>process.exit(0),1200);
 return{success:true,version:m.version,restarting:true};
-}catch(e){
-OTA.lastError=e.message;
-try{fs.unlinkSync(lockFile);}catch(x){}
-return{success:false,error:e.message};
-}finally{OTA.updating=false;}}
+}catch(e){OTA.lastError=e.message;try{fs.unlinkSync(lockFile);}catch(x){}return{success:false,error:e.message};}
+finally{OTA.updating=false;}}
 app.get('/api/ota_status',(req,res)=>res.json({success:true,engine:'v'+ENGINE_VERSION,version:localVersion(),storage:STORAGE,port:PORT,publicUrl:PUBLIC_URL,auto:OTA.auto,lastCheck:OTA.lastCheck,available:OTA.available?{version:OTA.available.version,notes:OTA.available.notes||''}:null,updating:OTA.updating,activeStreams,buildsRunning,lastError:OTA.lastError,applied:OTA.applied}));
 app.post('/api/ota_check',async(req,res)=>{const m=await otaCheck();res.json({success:!!m,version:m?m.version:null,current:localVersion(),available:!!OTA.available,notes:m?(m.notes||''):'',error:OTA.lastError});});
 app.post('/api/ota_apply',async(req,res)=>{const r=await otaApply(!!(req.body&&req.body.force));res.json(r);});
-if(OTA.auto){setTimeout(()=>{otaCheck().then(m=>{if(m&&OTA.available)otaApply(false).catch(()=>{});});},20000);setInterval(()=>{otaCheck().then(m=>{if(m&&OTA.available)otaApply(false).catch(()=>{});});},OTA_EVERY);}
+if(OTA.auto){setTimeout(()=>{otaCheck().then(m=>{if(m&&OTA.available)otaApply(false).catch(()=>{});});},25000);setInterval(()=>{otaCheck().then(m=>{if(m&&OTA.available)otaApply(false).catch(()=>{});});},OTA_EVERY);}
 app.get('/debug',async(req,res)=>{
 const acc=await loadAcc(req.query.password);
 if(!acc)return res.json({version:ENGINE_VERSION,storage:STORAGE,error:'no account'});
@@ -548,7 +525,7 @@ if(req.query.groups)return res.json({groups:l?l.cats:null,counts:l?{live:l.live.
 try{const u=req.query.type==='live'?await resolveLive(acc.server,acc.mac,req.query.id,true):await resolveVod(acc.server,acc.mac,req.query.id,req.query.type||'movie',true);res.json({ok:true,url:u,https:String(u).startsWith('https')});}
 catch(e){res.json({ok:false,error:e.message});}});
 app.get('/',(q,s)=>s.send(`✅ GAMERDZ1517 ENGINE v${ENGINE_VERSION} [${STORAGE}] ${PORT} — INSTANT SCAN · FULL PAGES · OTA`));
-const srv=app.listen(PORT,'0.0.0.0',()=>console.log(`🚀 ENGINE v${ENGINE_VERSION} [${STORAGE}] ${PORT} | ${PUBLIC_URL} | OTA:${OTA.auto?'on':'off'}`));
+const srv=app.listen(PORT,'0.0.0.0',()=>console.log(`🚀 ENGINE v${ENGINE_VERSION} [${STORAGE}] ${PORT} | ${PUBLIC_URL}`));
 srv.requestTimeout=0;srv.headersTimeout=65000;srv.keepAliveTimeout=65000;srv.setTimeout(0);
 return srv;}
 module.exports={start,ENGINE_VERSION};
