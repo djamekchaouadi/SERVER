@@ -1,0 +1,8 @@
+{
+  "version": "13.0.0",
+  "notes": "Instant scan · full pagination · series preview · OTA",
+  "files": {
+    "index.js": { "url": "https://raw.githubusercontent.com/djamekchaouadi/SERVER/main/index.js" },
+    "index1.js": { "url": "https://raw.githubusercontent.com/djamekchaouadi/SERVER/main/index1.js" }
+  }
+}
